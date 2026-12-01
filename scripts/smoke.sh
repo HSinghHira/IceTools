@@ -44,7 +44,8 @@ check_page() { # name, url
   local name=$1 url=$2 html asset abs
   html=$(curl -s -m 30 -b "$JAR" "$url")
   check "$name page" 200 "$url" -b "$JAR"
-  asset=$(printf '%s' "$html" | grep -oE '(src|href)="[^"]+\.(js|css)[^"]*"' | head -1 | sed -E 's/^(src|href)="//; s/"$//')
+  # Quoted or unquoted (minified pages), .js/.mjs/.css only, query allowed.
+  asset=$(printf '%s' "$html" | grep -oE "(src|href)=[\"']?[^\"' >]+\.(m?js|css)(\?[^\"' >]*)?([\"' >]|$)" | head -1 | sed -E "s/^(src|href)=[\"']?//; s/[\"' >]$//")
   if [ -z "$asset" ]; then
     echo "FAIL  $name: no script or stylesheet found in the page"; fails=$((fails + 1)); return
   fi
@@ -88,7 +89,7 @@ fi
 
 echo "== servers"
 if wait_for "$B/convertx/" 180 -b "$JAR" -L; then
-  check "ConvertX" 200 "$B/convertx/" -b "$JAR" -L
+  check_page "ConvertX" "$B/convertx/"
 else
   echo "FAIL  ConvertX never answered"; fails=$((fails + 1))
 fi
