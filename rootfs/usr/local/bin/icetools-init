@@ -1,10 +1,11 @@
 #!/bin/bash
 # IceTools start-up: folders, secrets, which tools are on, each service's
-# environment and the nginx config, then supervisord.
+# environment, the Caddy and nginx configs, then supervisord.
 #
 # Services (supervisord programs):
+#   caddy     HTTPS (local CA) on the published ports 8443 (main), 8444 (OmniTools), 8445 (VERT)
 #   gateway   login / first-run setup / dashboard   127.0.0.1:9000
-#   nginx     every tool                            8080 (main), 8081 (OmniTools), 8082 (VERT)
+#   nginx     every tool                            127.0.0.1:8080 / 8081 / 8082
 #   convertx  chroot, ConvertX                      127.0.0.1:3000   (can be switched off)
 #   stirling  chroot, Stirling-PDF                  127.0.0.1:8090   (can be switched off)
 #   vertd     chroot, VERT's video server           127.0.0.1:24153  (off with VERT)
@@ -16,6 +17,8 @@ RUN=${AIO_RUN:-/run/aio}
 HOSTS=${AIO_HOSTS:-/etc/hosts}
 NGINX_TPL=${ICETOOLS_NGINX_TPL:-/etc/icetools/nginx.conf.tpl}
 NGINX_OUT=${ICETOOLS_NGINX_OUT:-/etc/icetools/nginx.conf}
+CADDY_TPL=${ICETOOLS_CADDY_TPL:-/etc/icetools/Caddyfile.tpl}
+CADDY_OUT=${ICETOOLS_CADDY_OUT:-/etc/icetools/Caddyfile}
 LOG_TAG=icetools
 
 . "${AIO_LIB:-/usr/local/lib/icestore/lib.sh}"
@@ -31,6 +34,20 @@ VERT_PORT=${VERT_PORT:-7037}
 for p in ICETOOLS_PORT OMNITOOLS_PORT VERT_PORT; do
   [[ ${!p} =~ ^[0-9]+$ ]] || { log "$p must be a port number (got: ${!p})"; exit 1; }
 done
+
+# ---- HTTPS (on by default) ----
+case ${ICETOOLS_HTTPS:-true} in
+  true|1|yes|on) HTTPS=1 ;;
+  false|0|no|off) HTTPS=0 ;;
+  *) log "ICETOOLS_HTTPS must be true or false (got: $ICETOOLS_HTTPS)"; exit 1 ;;
+esac
+# The IP or name people type, so browsers that send no name (an IP address)
+# get a certificate made for it. A placeholder or blank means not set.
+ICETOOLS_ADDRESS=${ICETOOLS_ADDRESS:-}
+case $ICETOOLS_ADDRESS in *'['*|*' '*) ICETOOLS_ADDRESS= ;; esac
+ICETOOLS_ADDRESS=${ICETOOLS_ADDRESS#*://}
+ICETOOLS_ADDRESS=${ICETOOLS_ADDRESS%%/*}
+ICETOOLS_ADDRESS=${ICETOOLS_ADDRESS%%:*}
 
 # ---- which tools are on ----
 ALL_TOOLS="it-tools x-tools cyberchef omnitools vert convertx bentopdf stirling-pdf"
@@ -51,7 +68,7 @@ log "tools on: ${on_list:-none}"
 
 # ---- folders ----
 STATE=$DATA/state
-mkdir -p "$STATE" "$DATA/gateway" "$DATA/convertx" \
+mkdir -p "$STATE" "$DATA/gateway" "$DATA/convertx" "$DATA/caddy" \
   "$DATA/stirling-pdf/configs" "$DATA/stirling-pdf/customFiles" \
   "$DATA/stirling-pdf/logs" "$DATA/stirling-pdf/pipeline"
 SECRETS=$STATE/secrets.env
@@ -104,6 +121,7 @@ TZV="TZ=${TZ:-UTC}"
 
 write_env gateway "$TZV" \
   "ICETOOLS_DATA=$DATA/gateway" \
+  "ICETOOLS_CA_FILE=$DATA/caddy/pki/authorities/local/root.crt" \
   "ICETOOLS_LISTEN=127.0.0.1:9000" \
   "OMNITOOLS_PORT=$OMNITOOLS_PORT" \
   "VERT_PORT=$VERT_PORT" \
@@ -153,7 +171,7 @@ for t in $ALL_TOOLS; do
   else
     case $t in
       # On their own port: back to the dashboard on the main port.
-      omnitools|vert) sed_args+=(-e "s|#OFF:$t\$|return 302 \$scheme://\$host:$ICETOOLS_PORT/;|") ;;
+      omnitools|vert) sed_args+=(-e "s|#OFF:$t\$|return 302 \$fwd_proto://\$host:$ICETOOLS_PORT/;|") ;;
       *) sed_args+=(-e "s|#OFF:$t\$|return 302 /;|") ;;
     esac
   fi
@@ -163,14 +181,55 @@ if grep -qE '^[[:space:]]*#OFF:' "$NGINX_OUT"; then
   log "nginx template has an unknown #OFF: marker"; exit 1
 fi
 
+# ---- Caddy: in front of nginx on the three published ports ----
+if [ "$HTTPS" = 1 ]; then
+  scheme=https
+  {
+    # Our own redirect is http_redirect on each port; Caddy's would open :80.
+    printf '\tlocal_certs\n\tauto_https disable_redirects\n'
+    [ -z "$ICETOOLS_ADDRESS" ] || printf '\tdefault_sni %s\n' "$ICETOOLS_ADDRESS"
+    printf '\ton_demand_tls {\n\t\task http://127.0.0.1:9000/tls-ask\n\t}\n'
+    printf '\tservers {\n\t\tlistener_wrappers {\n\t\t\thttp_redirect\n\t\t\ttls\n\t\t}\n\t}\n'
+  } > "$RUN/caddy-global"
+  printf '\ttls internal {\n\t\ton_demand\n\t}\n' > "$RUN/caddy-tls"
+  if [ -n "$ICETOOLS_ADDRESS" ]; then
+    log "HTTPS on, with IceTools' own certificates (opened by IP, the certificate is for $ICETOOLS_ADDRESS)"
+  else
+    log "HTTPS on, with IceTools' own certificates. Set ICETOOLS_ADDRESS to the IP you type so the certificate matches it"
+  fi
+else
+  scheme=http
+  : > "$RUN/caddy-global"
+  : > "$RUN/caddy-tls"
+  log "HTTPS off (ICETOOLS_HTTPS=false): plain http on every port"
+fi
+awk -v data="$DATA/caddy" -v scheme="$scheme" -v gfile="$RUN/caddy-global" -v tfile="$RUN/caddy-tls" '
+  function slurp(f,   l, s) { s = ""; while ((getline l < f) > 0) s = s l "\n"; close(f); sub(/\n$/, "", s); return s }
+  BEGIN { g = slurp(gfile); t = slurp(tfile) }
+  /^@HTTPS_GLOBAL@$/ { if (g != "") print g; next }
+  /^@TLS@$/ { if (t != "") print t; next }
+  { gsub(/@CADDY_DATA@/, data); gsub(/@SCHEME@/, scheme); print }
+' "$CADDY_TPL" > "$CADDY_OUT"
+if grep -q '@[A-Z_]*@' "$CADDY_OUT"; then
+  log "Caddy template has an unfilled @...@ marker"; exit 1
+fi
+if command -v caddy >/dev/null 2>&1; then
+  caddy fmt --overwrite "$CADDY_OUT" >/dev/null 2>&1 || true
+  caddy validate --config "$CADDY_OUT" --adapter caddyfile >/dev/null 2>&1 \
+    || { log "the Caddy config is not valid:"; caddy validate --config "$CADDY_OUT" --adapter caddyfile; exit 1; }
+fi
+
 # ---- CREDENTIALS banner, printed once the gateway answers ----
 cred_reset
-cred_add URL "http://<your server IP>:$ICETOOLS_PORT"
+cred_add URL "$scheme://${ICETOOLS_ADDRESS:-<your server IP>}:$ICETOOLS_PORT"
 if [ -s "$DATA/gateway/admin.json" ] && [ "${ICETOOLS_RESET_ADMIN:-}" != true ]; then
   cred_add USER "$(sed -n 's/.*"username": *"\([^"]*\)".*/\1/p' "$DATA/gateway/admin.json")"
   cred_note "Forgot the password? Set ICETOOLS_RESET_ADMIN=true, restart, make a new account, then remove it."
 else
   cred_note "No account yet: open the URL and create it. Only the first visit can do this."
+fi
+if [ "$HTTPS" = 1 ]; then
+  cred_note "Browser warning? Open /trust on that address once per device."
 fi
 
 if [ "${AIO_DRY_RUN:-}" = 1 ]; then

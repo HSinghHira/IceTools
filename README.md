@@ -1,6 +1,7 @@
 # IceTools
 
-Eight self-hosted tools behind **one login**, in **one container**:
+Eight self-hosted tools behind **one login**, in **one container**, over
+**HTTPS with no domain needed**:
 
 | Tool | What it's for | Where |
 |---|---|---|
@@ -10,8 +11,8 @@ Eight self-hosted tools behind **one login**, in **one container**:
 | [BentoPDF](https://github.com/alam00000/bentopdf) | PDF toolkit that runs in your browser | `/bentopdf/` |
 | [ConvertX](https://github.com/C4illin/ConvertX) | Server-side converter for 1000+ formats | `/convertx/` |
 | [Stirling-PDF](https://github.com/Stirling-Tools/Stirling-PDF) | Edit, merge, split, convert, sign and OCR PDFs | `/stirling-pdf/` |
-| [OmniTools](https://github.com/iib0011/omni-tools) | Quick tools for images, PDFs, video, text and numbers | own port (8081) |
-| [VERT](https://github.com/VERT-sh/VERT) + [vertd](https://github.com/VERT-sh/vertd) | File converter; video converts on your server | own port (8082) |
+| [OmniTools](https://github.com/iib0011/omni-tools) | Quick tools for images, PDFs, video, text and numbers | own port (8444) |
+| [VERT](https://github.com/VERT-sh/VERT) + [vertd](https://github.com/VERT-sh/vertd) | File converter; video converts on your server | own port (8445) |
 
 OmniTools and VERT only work at the root of a site, so they get their own
 port. The login still covers them: browsers share the session cookie across
@@ -27,11 +28,12 @@ services:
     restart: unless-stopped
     privileged: true            # the server tools run in their own filesystems (chroot)
     ports:
-      - "7035:8080"             # dashboard + tools on paths
-      - "7036:8081"             # OmniTools
-      - "7037:8082"             # VERT
+      - "7035:8443"             # dashboard + tools on paths (HTTPS)
+      - "7036:8444"             # OmniTools (HTTPS)
+      - "7037:8445"             # VERT (HTTPS)
     environment:
       - TZ=Europe/London
+      - ICETOOLS_ADDRESS=192.168.1.20   # the IP or name you type (for the certificate)
       - ICETOOLS_PORT=7035      # the published ports, so links and the login
       - OMNITOOLS_PORT=7036     # redirect from OmniTools and VERT point at
       - VERT_PORT=7037          # the right place
@@ -39,9 +41,11 @@ services:
       - ./data:/data
 ```
 
-Open `http://<server>:7035`. **The first visit asks you to create the
-account**; after that there is only a login page, with no sign-up. The logs
-print a CREDENTIALS box with the address and the user name.
+Open `https://<server>:7035` (plain `http://` is redirected). Your browser
+warns about the certificate the first time; see [HTTPS](#https) to make that
+go away for good. **The first visit asks you to create the account**; after
+that there is only a login page, with no sign-up. The logs print a
+CREDENTIALS box with the address and the user name.
 
 First start takes a minute; Stirling-PDF takes 1-3 minutes more before its
 page answers.
@@ -50,6 +54,8 @@ page answers.
 
 | Variable | Default | What it does |
 |---|---|---|
+| `ICETOOLS_ADDRESS` | (none) | The IP or host name you type, like `192.168.1.20`. Browsers send no name when you open a site by IP, so IceTools needs this to make a certificate that matches. Names (`zimaos.local`) work without it. |
+| `ICETOOLS_HTTPS` | `true` | `false` serves plain http on all three ports instead (for use behind your own reverse proxy). |
 | `DISABLED_TOOLS` | (none) | Comma-separated tools to turn off: `it-tools, x-tools, cyberchef, omnitools, vert, convertx, bentopdf, stirling-pdf`. A turned-off server tool (ConvertX, Stirling-PDF, vertd) doesn't start, which saves memory; its card leaves the dashboard. |
 | `ICETOOLS_PORT` / `OMNITOOLS_PORT` / `VERT_PORT` | `7035` / `7036` / `7037` | The ports you published, used for links and the login redirect. |
 | `OMNITOOLS_URL` / `VERT_URL` | (none) | Full addresses for those two when they sit behind a reverse proxy, like `https://vert.example.com`. |
@@ -80,16 +86,33 @@ vertd converts video on the CPU unless you pass in an Intel or AMD GPU:
 Everything is in `/data`:
 
 - `gateway/`: the account (`admin.json`, bcrypt hash) and the session key
+- `caddy/`: IceTools' local certificate authority and certificates. **Keep it
+  private**: devices that trust IceTools trust what this key signs
 - `convertx/`: ConvertX's database and converted files
 - `stirling-pdf/`: Stirling-PDF's `configs`, `customFiles`, `logs`, `pipeline`
 - `state/secrets.env`: secrets made on first start
 
 ## HTTPS
 
-IceTools speaks plain http. Some browser features (multi-threaded
-WebAssembly, some crypto) only work on https or localhost, exactly as with
-each tool on its own. For https, put a reverse proxy with your domain in
-front of the main port (and the two extra ports, or set `OMNITOOLS_URL` and
+Many browser features only work on `https://` (or `localhost`): the camera
+and microphone, the clipboard, offline apps (service workers), WebCrypto and
+fast multi-threaded WebAssembly, which several of these tools use. So IceTools
+serves every port over HTTPS out of the box, without a domain:
+
+- [Caddy](https://caddyserver.com) runs its own small certificate authority
+  inside the container (`/data/caddy`) and makes a certificate for whatever
+  IP or name you open IceTools by. Opened by IP, it uses `ICETOOLS_ADDRESS`.
+- `http://` on the same ports is redirected to `https://`.
+- Browsers don't know this authority yet, so they warn. Open
+  `https://<server>:7035/trust`, download the certificate and trust it once
+  on each device (steps for Windows, Mac, iPhone, Android and Firefox are on
+  that page). The root lasts 10 years.
+
+Only trust it on devices you own: a device that trusts it trusts anything
+signed with the key in `/data/caddy`.
+
+Already have a reverse proxy with a real domain? Set `ICETOOLS_HTTPS=false`
+and point your proxy at the three ports (and set `OMNITOOLS_URL` and
 `VERT_URL`).
 
 ## Resources
@@ -102,13 +125,15 @@ front of the main port (and the two extra ports, or set `OMNITOOLS_URL` and
 ## How it works
 
 ```
-browser ─▶ nginx :8080 ──auth_request──▶ gateway (Go, 127.0.0.1:9000)
+browser ─▶ Caddy :8443/:8444/:8445 (HTTPS, local CA) ─▶ nginx 127.0.0.1:8080/:8081/:8082
+
+nginx :8080 ──auth_request──▶ gateway (Go, 127.0.0.1:9000)
              │  /                 ─▶ gateway: login, setup, dashboard
              │  /it-tools/ /x-tools/ /cyberchef/ /bentopdf/  ─▶ static files
              │  /convertx/        ─▶ ConvertX     127.0.0.1:3000  (chroot)
              │  /stirling-pdf/    ─▶ Stirling-PDF 127.0.0.1:8090  (chroot)
-           nginx :8081            ─▶ OmniTools static files
-           nginx :8082            ─▶ VERT static files, /vertd/ ─▶ vertd 127.0.0.1:24153 (chroot)
+nginx :8081                       ─▶ OmniTools static files
+nginx :8082                       ─▶ VERT static files, /vertd/ ─▶ vertd 127.0.0.1:24153 (chroot)
 ```
 
 - Static tools are copied from their images or rebuilt from pinned releases
@@ -135,6 +160,7 @@ browser ─▶ nginx :8080 ──auth_request──▶ gateway (Go, 127.0.0.1:90
 | IT-Tools | v2024.10.22-7ca5933 |
 | xtools | v1.0.3 |
 | BentoPDF | v2.8.12 |
+| Caddy | 2.11.9 |
 
 To update one, change its tag or ref in the `Dockerfile`, bump `VERSION`,
 and push. CI builds amd64 and arm64, runs `scripts/smoke.sh` (every tool,

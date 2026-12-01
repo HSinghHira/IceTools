@@ -10,5 +10,6 @@
     <label>Password again <input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
     <button type="submit">Create account</button>
   </form>
+  {{if .HTTPS}}<p class="muted small center">Seeing a security warning? <a href="/trust">Trust IceTools on this device</a>.</p>{{end}}
 </main>
 {{end}}

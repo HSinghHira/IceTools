@@ -145,4 +145,17 @@ button.link {
   color: var(--muted);
 }
 footer { border-top: 1px solid var(--line); padding-top: 1rem; }
+.center { text-align: center; margin-top: 1.25rem; }
+.prose { max-width: 44rem; margin: 2rem auto; }
+.prose ol { padding-left: 1.25rem; }
+.prose li { margin: .25rem 0; }
+a.button {
+  display: inline-block;
+  font-weight: 600;
+  padding: .65rem 1rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  text-decoration: none;
+}
 @media (prefers-reduced-motion: reduce) { .tool { transition: none; } .tool:hover { transform: none; } }

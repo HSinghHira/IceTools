@@ -1,0 +1,49 @@
+{{define "body"}}
+<header class="top">
+  <a class="brand" href="/"><img src="/_icetools/logo.svg" alt="" width="28" height="28"> IceTools</a>
+  <nav>{{if .Username}}<a href="/">Tools</a>{{else}}<a href="/login">Sign in</a>{{end}}</nav>
+</header>
+<main class="card prose">
+  <h1>Trust IceTools on your devices</h1>
+  <p>IceTools uses HTTPS on your home network with its own certificate, so every tool's features work (camera, clipboard, offline apps and fast in-browser conversions). Your browser doesn't know this certificate yet, so it shows a warning.</p>
+  <p>Do this once on each device and the warning goes away for good.</p>
+
+  <p><a class="button" href="/ca.crt" download>Download the IceTools certificate</a></p>
+
+  <h2>Windows</h2>
+  <ol>
+    <li>Open the downloaded file and choose <strong>Install Certificate</strong>.</li>
+    <li>Pick <strong>Local Machine</strong>, then <strong>Place all certificates in the following store</strong>.</li>
+    <li>Choose <strong>Trusted Root Certification Authorities</strong> and finish.</li>
+    <li>Restart your browser.</li>
+  </ol>
+
+  <h2>Mac</h2>
+  <ol>
+    <li>Open the downloaded file. Keychain Access opens.</li>
+    <li>Double-click the IceTools (Caddy Local Authority) certificate, open <strong>Trust</strong> and set <strong>When using this certificate</strong> to <strong>Always Trust</strong>.</li>
+  </ol>
+
+  <h2>iPhone and iPad</h2>
+  <ol>
+    <li>Open this page in Safari and tap the download button, then <strong>Allow</strong>.</li>
+    <li>Open <strong>Settings</strong>, tap <strong>Profile Downloaded</strong> and <strong>Install</strong>.</li>
+    <li>Go to <strong>Settings &gt; General &gt; About &gt; Certificate Trust Settings</strong> and switch on the certificate.</li>
+  </ol>
+
+  <h2>Android</h2>
+  <ol>
+    <li>Download the file.</li>
+    <li>Open <strong>Settings &gt; Security &gt; More security settings &gt; Encryption &amp; credentials &gt; Install a certificate &gt; CA certificate</strong> (the names differ a little between phones) and pick the file.</li>
+  </ol>
+
+  <h2>Firefox (any computer)</h2>
+  <ol>
+    <li>Open <strong>Settings &gt; Privacy &amp; Security &gt; Certificates &gt; View Certificates &gt; Authorities &gt; Import</strong>.</li>
+    <li>Pick the file and tick <strong>Trust this CA to identify websites</strong>.</li>
+  </ol>
+
+  <p class="muted small">Still seeing a warning after this? Open IceTools by the address its certificate was made for: set <code>ICETOOLS_ADDRESS</code> in the app settings to the IP or name you type (like <code>192.168.1.20</code>) and restart.</p>
+  <p class="muted small"><strong>Only do this on devices you own.</strong> A device that trusts this certificate also trusts anything signed with IceTools' private key, which is kept in the app's data folder (<code>/data/caddy</code>). Keep that folder and its backups private.</p>
+</main>
+{{end}}

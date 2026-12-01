@@ -59,13 +59,20 @@ load_env() {
 # Specs: tcp:<port> | http://127.0.0.1:<port>/<health path>
 case $svc in
   nginx) wait_all http://127.0.0.1:9000/healthz ;;
+  caddy) wait_all http://127.0.0.1:8080/healthz ;;
   *) ;;
 esac
 
 # ---- IceTools: built-in services ----
 #   gateway  login, first-run setup and the dashboard (Go, /usr/local/bin)
 #   nginx    serves every tool on its path or port, asking the gateway first
+#   caddy    HTTPS in front of nginx on the published ports (icetools-init
+#            writes /etc/icetools/Caddyfile)
 case $svc in
+  caddy)
+    export HOME=$DATA/caddy XDG_DATA_HOME=$DATA/caddy XDG_CONFIG_HOME=$DATA/caddy/config
+    exec caddy run --config /etc/icetools/Caddyfile --adapter caddyfile
+    ;;
   gateway)
     load_env "$RUN/gateway.env"
     exec /usr/local/bin/icetools-gateway

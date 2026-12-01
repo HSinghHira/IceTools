@@ -2,10 +2,14 @@
 #
 # IceTools: eight self-hosted tools behind one login, in one container.
 #
-#   main port (8080)   dashboard + login, and the tools that work under a path:
-#                      /it-tools/ /x-tools/ /cyberchef/ /bentopdf/ /convertx/ /stirling-pdf/
-#   8081               OmniTools (only works at /)
-#   8082               VERT (only works at /), with its video server vertd on /vertd/
+#   8443  dashboard + login, and the tools that work under a path:
+#         /it-tools/ /x-tools/ /cyberchef/ /bentopdf/ /convertx/ /stirling-pdf/
+#   8444  OmniTools (only works at /)
+#   8445  VERT (only works at /), with its video server vertd on /vertd/
+#
+# All three are HTTPS from Caddy with IceTools' own local certificate
+# authority (no domain needed; plain http is redirected), in front of nginx
+# on 127.0.0.1:8080-8082. ICETOOLS_HTTPS=false makes them plain http.
 #
 # Static tools are copied out of their images or rebuilt from pinned releases
 # with a sub-path; ConvertX, Stirling-PDF and vertd run inside their own
@@ -31,6 +35,7 @@ FROM node:22.23.5-alpine AS img-node22
 FROM node:26.14.0-alpine AS img-node26
 FROM oven/bun:1.4.5 AS img-bun
 FROM golang:1.27.4-alpine AS img-go
+FROM caddy:2.11.9 AS img-caddy
 
 # ---- IT-Tools, rebuilt for /it-tools/ ----
 FROM img-node22 AS build-it-tools
@@ -119,9 +124,10 @@ COPY --from=img-omnitools /usr/share/nginx/html/ /srv/omnitools/
 COPY --from=build-vert /app/build/ /srv/vert/
 
 COPY --from=build-gateway /icetools-gateway /usr/local/bin/icetools-gateway
+COPY --from=img-caddy /usr/bin/caddy /usr/local/bin/caddy
 COPY meta/ /opt/meta/
 COPY rootfs/ /
-RUN chmod +x /usr/local/bin/icetools-init /usr/local/bin/run-svc /usr/local/bin/icetools-gateway \
+RUN chmod +x /usr/local/bin/icetools-init /usr/local/bin/run-svc /usr/local/bin/icetools-gateway /usr/local/bin/caddy \
         /usr/local/lib/icestore/credentials.sh \
  && test -f /srv/web/cyberchef/index.html && test -f /srv/omnitools/index.html
 
@@ -130,9 +136,9 @@ LABEL org.opencontainers.image.title="IceTools" \
       org.opencontainers.image.licenses="MIT AND GPL-3.0 AND AGPL-3.0 AND Apache-2.0" \
       org.opencontainers.image.source="https://github.com/HSinghHira/IceTools"
 
-EXPOSE 8080 8081 8082
+EXPOSE 8443 8444 8445
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
-  CMD curl -fsS -o /dev/null http://127.0.0.1:8080/healthz || exit 1
+  CMD curl -fsSLk -o /dev/null http://127.0.0.1:8443/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/icetools-init"]

@@ -45,6 +45,7 @@ const cookieName = "icetools_session"
 type config struct {
 	dataDir     string
 	listen      string
+	caFile      string // Caddy's local root certificate (served at /ca.crt)
 	sessionDays int
 	disabled    map[string]bool
 	ports       map[string]string // tool id -> published port (tools on their own port)
@@ -66,6 +67,7 @@ func loadConfig() config {
 	c := config{
 		dataDir:     env("ICETOOLS_DATA", "/data/gateway"),
 		listen:      env("ICETOOLS_LISTEN", "127.0.0.1:9000"),
+		caFile:      env("ICETOOLS_CA_FILE", "/data/caddy/pki/authorities/local/root.crt"),
 		sessionDays: days,
 		disabled:    map[string]bool{},
 		ports: map[string]string{
@@ -297,6 +299,7 @@ type server struct {
 }
 
 type page struct {
+	HTTPS    bool // the page was opened over https (show the "trust" hint)
 	Title    string
 	Error    string
 	Notice   string
@@ -306,7 +309,8 @@ type page struct {
 	Off      []tool
 }
 
-func (s *server) render(w http.ResponseWriter, name string, p page) {
+func (s *server) render(w http.ResponseWriter, r *http.Request, name string, p page) {
+	p.HTTPS = r.Header.Get("X-Forwarded-Proto") == "https"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
@@ -379,6 +383,40 @@ func (s *server) setSession(w http.ResponseWriter, r *http.Request, a *account) 
 	})
 }
 
+// handleTLSAsk answers Caddy's on-demand question "may I make a local
+// certificate for this name?". The certificates come from IceTools' own
+// local authority, so any sensible host name or IP is fine.
+func (s *server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
+	d := r.URL.Query().Get("domain")
+	if d == "" || len(d) > 253 || strings.ContainsAny(d, " /\\@?#") {
+		http.Error(w, "no", http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleCA hands out the public root certificate of IceTools' local
+// authority, so devices can trust it (no login: it is public).
+func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
+	b, err := os.ReadFile(s.cfg.caFile)
+	if err != nil {
+		http.Error(w, "HTTPS is off, or the certificate is not made yet. Try again in a minute.", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="IceTools-root-CA.crt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(b)
+}
+
+func (s *server) handleTrust(w http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Trust IceTools on your devices"}
+	if a := s.st.get(); a != nil && s.st.valid(r) {
+		p.Username = a.Username
+	}
+	s.render(w, r, "trust", p)
+}
+
 func (s *server) handleAuth(w http.ResponseWriter, r *http.Request) {
 	if s.st.valid(r) {
 		w.WriteHeader(http.StatusNoContent)
@@ -433,7 +471,7 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Username = user
 	}
-	s.render(w, "setup", p)
+	s.render(w, r, "setup", p)
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +494,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if s.lim.blocked(ip) {
 			p.Error = "Too many wrong passwords. Wait 15 minutes and try again."
 			w.WriteHeader(http.StatusTooManyRequests)
-			s.render(w, "login", p)
+			s.render(w, r, "login", p)
 			return
 		}
 		a := s.st.get()
@@ -473,7 +511,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		p.Error = "Wrong user name or password."
 		p.Username = user
 	}
-	s.render(w, "login", p)
+	s.render(w, r, "login", p)
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -523,7 +561,7 @@ func (s *server) handleAccount(w http.ResponseWriter, r *http.Request) {
 			p.Notice = "Password changed. Other devices have been signed out."
 		}
 	}
-	s.render(w, "account", p)
+	s.render(w, r, "account", p)
 }
 
 func (s *server) handleHome(w http.ResponseWriter, r *http.Request) {
@@ -545,7 +583,7 @@ func (s *server) handleHome(w http.ResponseWriter, r *http.Request) {
 			p.Off = append(p.Off, t)
 		}
 	}
-	s.render(w, "dashboard", p)
+	s.render(w, r, "dashboard", p)
 }
 
 func main() {
@@ -569,7 +607,7 @@ func main() {
 
 	funcs := template.FuncMap{"lower": strings.ToLower}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"setup", "login", "dashboard", "account"} {
+	for _, name := range []string{"setup", "login", "dashboard", "account", "trust"} {
 		pages[name] = template.Must(template.New("").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html"))
 	}
 	s := &server{cfg: cfg, st: st, lim: &limiter{fails: map[string][]time.Time{}}, pages: pages}
@@ -578,6 +616,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/_icetools/", http.StripPrefix("/_icetools/", http.FileServer(http.FS(static))))
 	mux.HandleFunc("/auth", s.handleAuth)
+	mux.HandleFunc("/tls-ask", s.handleTLSAsk)
+	mux.HandleFunc("/ca.crt", s.handleCA)
+	mux.HandleFunc("/trust", s.handleTrust)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("/setup", s.handleSetup)
 	mux.HandleFunc("/login", s.handleLogin)

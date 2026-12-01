@@ -1,6 +1,9 @@
 # IceTools nginx. icetools-init fills in the @...@ ports and turns each
 # "#OFF:" plus a tool id, alone on a line, into nothing (tool on) or a redirect (tool off).
 #
+# nginx only listens on 127.0.0.1: Caddy (HTTPS, icetools-init writes its
+# Caddyfile) is in front of all three ports and sets X-Forwarded-Proto.
+#
 # Every tool asks the gateway first (auth_request /_auth). Without a valid
 # session the browser is sent to /login on the main port.
 
@@ -25,6 +28,11 @@ http {
     # Relative redirects keep whatever host and port the browser used.
     absolute_redirect off;
 
+    # Caddy (TLS, in front) is the only client; take the visitor's address
+    # from it so the gateway's failed-login limit works per address.
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Forwarded-For;
+
     map $http_upgrade $connection_upgrade {
         default upgrade;
         ''      close;
@@ -36,8 +44,7 @@ http {
 
     # ================= main port: dashboard + tools on paths =================
     server {
-        listen 8080 default_server;
-        listen [::]:8080 default_server;
+        listen 127.0.0.1:8080 default_server;
         root /srv/web;
         client_max_body_size 0;
 
@@ -52,7 +59,11 @@ http {
             return 302 /login?next=$uri;
         }
 
-        # The gateway: login, first-run setup, account, dashboard.
+        # Caddy asks the gateway directly; not from outside.
+        location = /tls-ask { return 404; }
+
+        # The gateway: login, first-run setup, account, dashboard, /trust,
+        # /ca.crt (IceTools' public root certificate).
         location / {
             proxy_pass http://127.0.0.1:9000;
             proxy_http_version 1.1;
@@ -152,8 +163,7 @@ http {
 
     # ================= OmniTools: its own port (it only works at /) =================
     server {
-        listen 8081;
-        listen [::]:8081;
+        listen 127.0.0.1:8081;
         root /srv/omnitools;
         client_max_body_size 10m;
 
@@ -165,7 +175,7 @@ http {
             proxy_set_header X-Real-IP $remote_addr;
         }
         location @login {
-            return 302 $scheme://$host:@ICETOOLS_PORT@/login?next=$scheme://$host:@OMNITOOLS_PORT@$uri;
+            return 302 $fwd_proto://$host:@ICETOOLS_PORT@/login?next=$fwd_proto://$host:@OMNITOOLS_PORT@$uri;
         }
         location / {
             #OFF:omnitools
@@ -177,8 +187,7 @@ http {
 
     # ================= VERT: its own port (it only works at /), vertd on /vertd/ =================
     server {
-        listen 8082;
-        listen [::]:8082;
+        listen 127.0.0.1:8082;
         root /srv/vert;
         client_max_body_size 10m;
 
@@ -194,7 +203,7 @@ http {
             proxy_set_header X-Real-IP $remote_addr;
         }
         location @login {
-            return 302 $scheme://$host:@ICETOOLS_PORT@/login?next=$scheme://$host:@VERT_PORT@$uri;
+            return 302 $fwd_proto://$host:@ICETOOLS_PORT@/login?next=$fwd_proto://$host:@VERT_PORT@$uri;
         }
 
         # vertd: uploads, downloads and the /api/ws progress socket. No size
