@@ -1,0 +1,181 @@
+#!/bin/bash
+# IceTools start-up: folders, secrets, which tools are on, each service's
+# environment and the nginx config, then supervisord.
+#
+# Services (supervisord programs):
+#   gateway   login / first-run setup / dashboard   127.0.0.1:9000
+#   nginx     every tool                            8080 (main), 8081 (OmniTools), 8082 (VERT)
+#   convertx  chroot, ConvertX                      127.0.0.1:3000   (can be switched off)
+#   stirling  chroot, Stirling-PDF                  127.0.0.1:8090   (can be switched off)
+#   vertd     chroot, VERT's video server           127.0.0.1:24153  (off with VERT)
+set -euo pipefail
+
+DATA=${AIO_DATA:-/data}
+ROOTFS=${AIO_ROOTFS:-/opt/rootfs}
+RUN=${AIO_RUN:-/run/aio}
+HOSTS=${AIO_HOSTS:-/etc/hosts}
+NGINX_TPL=${ICETOOLS_NGINX_TPL:-/etc/icetools/nginx.conf.tpl}
+NGINX_OUT=${ICETOOLS_NGINX_OUT:-/etc/icetools/nginx.conf}
+LOG_TAG=icetools
+
+. "${AIO_LIB:-/usr/local/lib/icestore/lib.sh}"
+
+# Settings left empty in a UI arrive as empty strings: treat them as unset.
+for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=$/\1/p'); do unset "$v"; done
+
+# ---- published ports (used for links and the login redirect from the
+# ---- tools on their own port) ----
+ICETOOLS_PORT=${ICETOOLS_PORT:-7035}
+OMNITOOLS_PORT=${OMNITOOLS_PORT:-7036}
+VERT_PORT=${VERT_PORT:-7037}
+for p in ICETOOLS_PORT OMNITOOLS_PORT VERT_PORT; do
+  [[ ${!p} =~ ^[0-9]+$ ]] || { log "$p must be a port number (got: ${!p})"; exit 1; }
+done
+
+# ---- which tools are on ----
+ALL_TOOLS="it-tools x-tools cyberchef omnitools vert convertx bentopdf stirling-pdf"
+DISABLED=" "
+DISABLED_TOOLS=${DISABLED_TOOLS:-}
+for t in ${DISABLED_TOOLS//,/ }; do
+  t=${t,,}
+  case " $ALL_TOOLS " in
+    *" $t "*) DISABLED+="$t " ;;
+    *) log "DISABLED_TOOLS: unknown tool '$t' (known: $ALL_TOOLS)" ;;
+  esac
+done
+is_on() { case "$DISABLED" in *" $1 "*) return 1 ;; *) return 0 ;; esac; }
+on_list=""
+for t in $ALL_TOOLS; do is_on "$t" && on_list+="$t "; done
+log "tools on: ${on_list:-none}"
+[ "$DISABLED" = " " ] || log "tools off:${DISABLED% }"
+
+# ---- folders ----
+STATE=$DATA/state
+mkdir -p "$STATE" "$DATA/gateway" "$DATA/convertx" \
+  "$DATA/stirling-pdf/configs" "$DATA/stirling-pdf/customFiles" \
+  "$DATA/stirling-pdf/logs" "$DATA/stirling-pdf/pipeline"
+SECRETS=$STATE/secrets.env
+touch "$SECRETS"
+chmod 600 "$SECRETS"
+chmod 700 "$DATA/gateway"
+
+# ---- secrets: made once, kept in /data/state/secrets.env ----
+ensure_secret CONVERTX_JWT_SECRET 32
+
+# ---- chroot services: bind their data folders into their own filesystems ----
+chroot_extra() {
+  local d=$1 name=$2 src dst
+  case $name in
+    convertx)
+      mkdir -p "$d/app/data"
+      mountpoint -q "$d/app/data" || mount --bind "$DATA/convertx" "$d/app/data"
+      ;;
+    stirling)
+      for dst in configs customFiles logs pipeline; do
+        src=$DATA/stirling-pdf/$dst
+        mkdir -p "$d/$dst"
+        mountpoint -q "$d/$dst" || mount --bind "$src" "$d/$dst"
+      done
+      ;;
+    vertd)
+      # GPU for video, when the device is passed in (devices: /dev/dri).
+      if [ -d /dev/dri ]; then
+        mkdir -p "$d/dev/dri"
+        mountpoint -q "$d/dev/dri" || mount --rbind /dev/dri "$d/dev/dri"
+      fi
+      ;;
+  esac
+  return 0
+}
+
+if [ "${AIO_DRY_RUN:-}" != 1 ]; then
+  prep_chroots
+fi
+
+# ---- one env file per service: /run/aio/<service>.env ----
+mkdir -p "$RUN"
+umask 077
+write_env() { local svc=$1; shift; printf '%s\n' "$@" > "$RUN/$svc.env"; }
+# pass_env <service> <regex>: copy non-empty container variables whose name
+# matches into that service's env file (before IceTools' own values, which
+# are appended after it and so win).
+pass_env() { env | grep -E "^($2)=." >> "$RUN/$1.env" || true; }
+TZV="TZ=${TZ:-UTC}"
+
+write_env gateway "$TZV" \
+  "ICETOOLS_DATA=$DATA/gateway" \
+  "ICETOOLS_LISTEN=127.0.0.1:9000" \
+  "OMNITOOLS_PORT=$OMNITOOLS_PORT" \
+  "VERT_PORT=$VERT_PORT" \
+  "DISABLED_TOOLS=${DISABLED_TOOLS:-}"
+pass_env gateway 'SESSION_DAYS|OMNITOOLS_URL|VERT_URL|ICETOOLS_RESET_ADMIN'
+
+# ConvertX: one person, no ConvertX accounts (IceTools' login protects it).
+: > "$RUN/convertx.env"
+pass_env convertx 'AUTO_DELETE_EVERY_N_HOURS|FFMPEG_ARGS|FFMPEG_OUTPUT_ARGS|HIDE_HISTORY|LANGUAGE|MAX_CONVERT_PROCESS|TIMEZONE'
+printf '%s\n' "$TZV" \
+  "PORT=3000" \
+  "WEBROOT=/convertx" \
+  "ALLOW_UNAUTHENTICATED=true" \
+  "UNAUTHENTICATED_USER_SHARING=true" \
+  "ACCOUNT_REGISTRATION=false" \
+  "HTTP_ALLOWED=true" \
+  "JWT_SECRET=$(secret CONVERTX_JWT_SECRET)" >> "$RUN/convertx.env"
+
+# Stirling-PDF: no Stirling login (IceTools' login protects it), on 8090
+# under /stirling-pdf.
+: > "$RUN/stirling.env"
+pass_env stirling 'LANGS|SYSTEM_DEFAULTLOCALE|SYSTEM_MAXFILESIZE|UI_APPNAME|UI_HOMEDESCRIPTION|JAVA_CUSTOM_OPTS|INSTALL_BOOK_AND_ADVANCED_HTML_OPS'
+printf '%s\n' "$TZV" \
+  "SERVER_PORT=8090" \
+  "SERVER_ADDRESS=127.0.0.1" \
+  "SYSTEM_ROOTURIPATH=/stirling-pdf" \
+  "SECURITY_ENABLELOGIN=false" \
+  "SYSTEM_ENABLEANALYTICS=false" >> "$RUN/stirling.env"
+
+# vertd: VERT's video server.
+: > "$RUN/vertd.env"
+pass_env vertd 'VERTD_FORCE_GPU|VERTD_VAAPI_DEVICE_PATH|MAX_UPLOAD_BYTES'
+printf '%s\n' "$TZV" "PORT=24153" >> "$RUN/vertd.env"
+
+# ---- supervisord: start only the servers of tools that are on ----
+onoff() { if is_on "$1"; then echo true; else echo false; fi; }
+export START_CONVERTX=$(onoff convertx)
+export START_STIRLING=$(onoff stirling-pdf)
+export START_VERTD=$(onoff vert)
+
+# ---- nginx: "#OFF:<tool>" lines send a turned-off tool back to the dashboard ----
+umask 022
+sed_args=(-e "s/@ICETOOLS_PORT@/$ICETOOLS_PORT/g" -e "s/@OMNITOOLS_PORT@/$OMNITOOLS_PORT/g" -e "s/@VERT_PORT@/$VERT_PORT/g")
+for t in $ALL_TOOLS; do
+  if is_on "$t"; then
+    sed_args+=(-e "s|#OFF:$t\$||")
+  else
+    case $t in
+      # On their own port: back to the dashboard on the main port.
+      omnitools|vert) sed_args+=(-e "s|#OFF:$t\$|return 302 \$scheme://\$host:$ICETOOLS_PORT/;|") ;;
+      *) sed_args+=(-e "s|#OFF:$t\$|return 302 /;|") ;;
+    esac
+  fi
+done
+sed "${sed_args[@]}" "$NGINX_TPL" > "$NGINX_OUT"
+if grep -qE '^[[:space:]]*#OFF:' "$NGINX_OUT"; then
+  log "nginx template has an unknown #OFF: marker"; exit 1
+fi
+
+# ---- CREDENTIALS banner, printed once the gateway answers ----
+cred_reset
+cred_add URL "http://<your server IP>:$ICETOOLS_PORT"
+if [ -s "$DATA/gateway/admin.json" ] && [ "${ICETOOLS_RESET_ADMIN:-}" != true ]; then
+  cred_add USER "$(sed -n 's/.*"username": *"\([^"]*\)".*/\1/p' "$DATA/gateway/admin.json")"
+  cred_note "Forgot the password? Set ICETOOLS_RESET_ADMIN=true, restart, make a new account, then remove it."
+else
+  cred_note "No account yet: open the URL and create it. Only the first visit can do this."
+fi
+
+if [ "${AIO_DRY_RUN:-}" = 1 ]; then
+  log "dry run finished"
+  exit 0
+fi
+
+exec /usr/bin/supervisord -n -c /etc/icetools/supervisord.conf

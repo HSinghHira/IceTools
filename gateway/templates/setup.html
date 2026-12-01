@@ -1,0 +1,14 @@
+{{define "body"}}
+<main class="card narrow">
+  <img class="mark" src="/_icetools/logo.svg" alt="" width="48" height="48">
+  <h1>Welcome to IceTools</h1>
+  <p class="muted">Create the account that protects all your tools. This page only shows once; after this, IceTools asks for this user name and password.</p>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/setup">
+    <label>User name <input name="username" value="{{.Username}}" autocomplete="username" required autofocus maxlength="64"></label>
+    <label>Password <input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+    <label>Password again <input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+    <button type="submit">Create account</button>
+  </form>
+</main>
+{{end}}

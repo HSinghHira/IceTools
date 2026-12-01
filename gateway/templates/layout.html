@@ -1,0 +1,14 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}{{if ne .Title "IceTools"}} · IceTools{{end}}</title>
+<link rel="icon" href="/_icetools/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/_icetools/style.css">
+</head>
+<body>
+{{template "body" .}}
+</body>
+</html>{{end}}

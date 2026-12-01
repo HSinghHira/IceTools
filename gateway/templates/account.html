@@ -1,0 +1,20 @@
+{{define "body"}}
+<header class="top">
+  <a class="brand" href="/"><img src="/_icetools/logo.svg" alt="" width="28" height="28"> IceTools</a>
+  <nav><a href="/">Tools</a></nav>
+</header>
+<main class="card narrow">
+  <h1>Account</h1>
+  <p class="muted">Signed in as <strong>{{.Username}}</strong>.</p>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+  <h2>Change password</h2>
+  <form method="post" action="/account">
+    <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>New password <input name="new" type="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+    <label>New password again <input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="72"></label>
+    <button type="submit">Change password</button>
+  </form>
+  <p class="muted small">Forgot your password? Set <code>ICETOOLS_RESET_ADMIN=true</code> in the app settings, restart, create a new account, then remove the setting. Your tools' data is kept.</p>
+</main>
+{{end}}

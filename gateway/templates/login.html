@@ -1,0 +1,13 @@
+{{define "body"}}
+<main class="card narrow">
+  <img class="mark" src="/_icetools/logo.svg" alt="" width="48" height="48">
+  <h1>Sign in to IceTools</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="{{.Next}}">
+    <label>User name <input name="username" value="{{.Username}}" autocomplete="username" required autofocus></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+  </form>
+</main>
+{{end}}

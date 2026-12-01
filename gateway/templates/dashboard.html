@@ -1,0 +1,43 @@
+{{define "body"}}
+<header class="top">
+  <a class="brand" href="/"><img src="/_icetools/logo.svg" alt="" width="28" height="28"> IceTools</a>
+  <nav>
+    <a href="/account">{{.Username}}</a>
+    <form method="post" action="/logout"><button class="link" type="submit">Sign out</button></form>
+  </nav>
+</header>
+<main class="wrap">
+  <h1>Your tools</h1>
+  <ul class="grid">
+    {{range .Tools}}
+    <li>
+      <a class="tool" {{if .Path}}href="{{.Path}}"{{else if .URL}}href="{{.URL}}"{{else}}href="/" data-port="{{.Port}}"{{end}}>
+        <img src="/_icetools/icons/{{.ID}}.png" alt="" width="48" height="48" loading="lazy">
+        <span class="name">{{.Name}} <span class="tag tag-{{lower .Kind}}">{{.Kind}}</span></span>
+        <span class="desc">{{.Desc}}</span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+  {{if .Off}}
+  <p class="muted small">Turned off: {{range $i, $t := .Off}}{{if $i}}, {{end}}{{$t.Name}}{{end}}. To turn one back on, take it out of <code>DISABLED_TOOLS</code> in the app settings.</p>
+  {{end}}
+  <footer class="muted small">
+    IceTools bundles open-source tools by their own authors:
+    <a href="https://github.com/CorentinTh/it-tools">IT-Tools</a> (GPL-3.0),
+    <a href="https://github.com/chenguangming/x-tools">xtools</a> (GPL-3.0),
+    <a href="https://github.com/gchq/CyberChef">CyberChef</a> (Apache-2.0),
+    <a href="https://github.com/iib0011/omni-tools">OmniTools</a> (MIT),
+    <a href="https://github.com/VERT-sh/VERT">VERT</a> (AGPL-3.0) with <a href="https://github.com/VERT-sh/vertd">vertd</a> (GPL-3.0),
+    <a href="https://github.com/C4illin/ConvertX">ConvertX</a> (AGPL-3.0),
+    <a href="https://github.com/alam00000/bentopdf">BentoPDF</a> (AGPL-3.0),
+    <a href="https://github.com/Stirling-Tools/Stirling-PDF">Stirling-PDF</a> (MIT core).
+  </footer>
+</main>
+<script>
+// Tools on their own port open on the same host name as this page.
+for (const a of document.querySelectorAll("a[data-port]")) {
+  a.href = location.protocol + "//" + location.hostname + ":" + a.dataset.port + "/";
+}
+</script>
+{{end}}
